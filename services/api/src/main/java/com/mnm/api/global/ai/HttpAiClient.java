@@ -35,6 +35,8 @@ public class HttpAiClient implements AiClient {
     static final Duration PART_CHECK_TIMEOUT = Duration.ofSeconds(11);
     /** 503 이 이보다 빨리 오면 "바로 온 경우"로 보고 1회 재시도 (제안값, 실측으로 조정) */
     static final Duration FAST_FAIL = Duration.ofSeconds(2);
+    /** 모델 관리 오류 코드. AI 서버가 오류 본문에 쓰는 것과 같다 */
+    static final String MODEL_ADMIN_FAIL = "MODEL-ADMIN-FAIL";
 
     /** AI 음성 인식은 확장자로 형식을 본다 (.webm · .m4a 만). 아이폰 녹음(audio/mp4)은 m4a */
     private static final Set<String> M4A_TYPES = Set.of("audio/mp4", "audio/m4a", "audio/x-m4a", "video/mp4");
@@ -126,7 +128,37 @@ public class HttpAiClient implements AiClient {
         return post("/ai/guide", body, "LLM-FAIL", TIMEOUT, Retry.CONNECT_OR_FAST_503, GuideResult.class);
     }
 
+    @Override
+    public ModelsResult models() {
+        return call(MODEL_ADMIN_FAIL, request("/ai/admin/models", TIMEOUT).GET().build(), Retry.CONNECT,
+                ModelsResult.class);
+    }
+
+    @Override
+    public Model promote(String feature, String version) {
+        // 바꾸기는 다시 보내지 않는다 (명세: 저장·전달은 자동 재시도 없음)
+        return send("POST", "/ai/admin/models/" + feature + "/serving", Map.of("version", version),
+                MODEL_ADMIN_FAIL, TIMEOUT, Retry.NONE, Model.class);
+    }
+
+    @Override
+    public Model rollback(String feature) {
+        return send("POST", "/ai/admin/models/" + feature + "/rollback", Map.of(), MODEL_ADMIN_FAIL, TIMEOUT,
+                Retry.NONE, Model.class);
+    }
+
+    @Override
+    public ModelSettings updateSettings(boolean partFallbackVision) {
+        return send("PUT", "/ai/admin/settings", Map.of("part_fallback_vision", partFallbackVision),
+                MODEL_ADMIN_FAIL, TIMEOUT, Retry.NONE, ModelSettings.class);
+    }
+
     private <T> T post(String path, Object body, String failCode, Duration timeout, Retry retry, Class<T> type) {
+        return send("POST", path, body, failCode, timeout, retry, type);
+    }
+
+    private <T> T send(String method, String path, Object body, String failCode, Duration timeout, Retry retry,
+            Class<T> type) {
         byte[] json;
         try {
             json = objectMapper.writeValueAsBytes(body);
@@ -135,7 +167,7 @@ public class HttpAiClient implements AiClient {
         }
         HttpRequest request = request(path, timeout)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(json))
+                .method(method, HttpRequest.BodyPublishers.ofByteArray(json))
                 .build();
         return call(failCode, request, retry, type);
     }
@@ -197,15 +229,16 @@ public class HttpAiClient implements AiClient {
 
     private AiException error(HttpResponse<byte[]> response, String failCode, String path) {
         String code = failCode;
-        Object reason = null;
+        String reason = null;
         try {
             AiError error = read(response.body(), AiError.class, failCode, path);
             code = error.code() != null ? error.code() : failCode;
-            reason = error.detail() == null ? null : error.detail().get("reason");
+            reason = error.detail() == null || error.detail().get("reason") == null ? null
+                    : String.valueOf(error.detail().get("reason"));
         } catch (AiException e) {
             // 본문이 AI 오류 형식이 아니면(프록시 오류 페이지 등) 기능별 기본 코드로
         }
-        return new AiException(code, "%s HTTP %d reason=%s".formatted(path, response.statusCode(), reason));
+        return new AiException(code, "%s HTTP %d reason=%s".formatted(path, response.statusCode(), reason), reason);
     }
 
     static byte[] multipart(String boundary, String filename, String type, byte[] file) {

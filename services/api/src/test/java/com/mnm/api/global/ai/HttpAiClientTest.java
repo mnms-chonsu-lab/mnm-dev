@@ -34,7 +34,7 @@ class HttpAiClientTest {
 
     private HttpServer server;
     private HttpAiClient client;
-    /** 받은 요청: 경로, 토큰, Content-Type, 본문 */
+    /** 받은 요청: 경로, 토큰, Content-Type, 본문, 메서드 */
     private final List<String[]> received = new ArrayList<>();
     /** 차례로 돌려줄 응답: 상태 코드, 본문 */
     private final Deque<Object[]> replies = new ArrayDeque<>();
@@ -55,7 +55,7 @@ class HttpAiClientTest {
     private void handle(HttpExchange ex) throws IOException {
         received.add(new String[] {ex.getRequestURI().getPath(), ex.getRequestHeaders().getFirst("X-Internal-Token"),
                 ex.getRequestHeaders().getFirst("Content-Type"),
-                new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)});
+                new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8), ex.getRequestMethod()});
         Object[] reply = replies.poll();
         byte[] body = ((String) reply[1]).getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
@@ -173,5 +173,51 @@ class HttpAiClientTest {
 
         assertThatThrownBy(() -> down.behavior("https://kr.object.ncloudstorage.com/a.mp4"))
                 .isInstanceOfSatisfying(AiException.class, e -> assertThat(e.getCode()).isEqualTo("BEHAVIOR-FAIL"));
+    }
+
+    @Test
+    void 모델_목록은_MLflow_버전과_지표를_그대로_읽는다() {
+        reply(200, """
+                {"registry":{"status":"ok","reason":null},
+                 "models":[{"feature":"part_check","name":"part_check_siglip2","serving_version":"2","previous_version":"1",
+                   "applied_version":"2","versions":[{"version":"1","model_version":"siglip2-v1","description":"SigLIP 2만",
+                   "created_at":"2026-11-30T08:00:00Z","metrics":{"eval405_pass_rate_requested_part":0.886},
+                   "condition":"dataset_v1 405장","config":{"second_opinion":false,"match_threshold":0.0},"switchable":true}]}],
+                 "settings":{"part_fallback_vision":true,"part_fallback_available":true}}""");
+
+        AiClient.ModelsResult result = client.models();
+
+        assertThat(received.getFirst()[0]).isEqualTo("/ai/admin/models");
+        assertThat(received.getFirst()[4]).isEqualTo("GET");
+        assertThat(result.registry().status()).isEqualTo("ok");
+        AiClient.ModelVersion v1 = result.models().getFirst().versions().getFirst();
+        assertThat(v1.metrics()).containsEntry("eval405_pass_rate_requested_part", 0.886);
+        assertThat(v1.createdAt()).isEqualTo(java.time.Instant.parse("2026-11-30T08:00:00Z"));
+        assertThat(v1.config()).containsEntry("second_opinion", false);
+        assertThat(result.models().getFirst().previousVersion()).isEqualTo("1");
+        assertThat(result.settings().partFallbackVision()).isTrue();
+    }
+
+    @Test
+    void 승격_대체_경로는_한_번만_보내고_오류는_reason_을_넘긴다() {
+        reply(409, """
+                {"code":"MODEL-ADMIN-FAIL","message":"이미지 배포가 필요해요","detail":{"reason":"not_switchable"}}""");
+        reply(503, """
+                {"code":"MODEL-ADMIN-FAIL","message":"MLflow","detail":{"reason":"registry_unavailable"}}""");
+
+        assertThatThrownBy(() -> client.promote("behavior", "3"))
+                .isInstanceOfSatisfying(AiException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo("MODEL-ADMIN-FAIL");
+                    assertThat(e.getReason()).isEqualTo("not_switchable");
+                });
+        assertThat(received.getFirst()[0]).isEqualTo("/ai/admin/models/behavior/serving");
+        assertThat(received.getFirst()[3]).isEqualTo("{\"version\":\"3\"}");
+
+        assertThatThrownBy(() -> client.updateSettings(false))
+                .isInstanceOfSatisfying(AiException.class, e -> assertThat(e.getReason()).isEqualTo("registry_unavailable"));
+        assertThat(received).hasSize(2);
+        assertThat(received.get(1)[0]).isEqualTo("/ai/admin/settings");
+        assertThat(received.get(1)[4]).isEqualTo("PUT");
+        assertThat(received.get(1)[3]).isEqualTo("{\"part_fallback_vision\":false}");
     }
 }

@@ -38,6 +38,8 @@ public enum ErrorCode {
     TRACE_API_FAIL("TRACE-API-FAIL", HttpStatus.BAD_GATEWAY, "지금은 소 정보를 불러올 수 없어요. 성별과 출생일만 넣어 주세요."),
     /** 수신함 전달 저장 실패 → 완료로 넘기지 않고 [다시 시도] [전화로 신고] [나중에 보내기] */
     DELIVER_FAIL("DELIVER-FAIL", HttpStatus.INTERNAL_SERVER_ERROR, "아직 보내지 못했어요. 다시 보내거나 전화로 신고해 주세요."),
+    /** 어드민 모델 관리(ADM-10): AI 서버·모델 저장소(MLflow)에 닿지 않음. 아무것도 바뀌지 않았다 (제안, 명세에 없음) */
+    MODEL_ADMIN_FAIL("MODEL-ADMIN-FAIL", HttpStatus.SERVICE_UNAVAILABLE, "지금은 모델 정보를 불러오거나 바꿀 수 없어요. 바뀐 것은 없어요. 잠시 뒤 다시 시도해 주세요."),
 
     SERVER_ERROR("SRV-5XX", HttpStatus.INTERNAL_SERVER_ERROR, "잠시 문제가 생겼어요. 입력하신 내용은 그대로 있어요. 다시 시도해 주세요.");
 
