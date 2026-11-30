@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -30,6 +31,12 @@ import com.mnm.api.domain.report.HistoryReport;
 import com.mnm.api.domain.report.ReportSummary;
 import com.mnm.api.domain.symptom.SymptomReport;
 import com.mnm.api.domain.user.User;
+import com.mnm.api.global.ai.AiClient;
+import com.mnm.api.global.ai.AiClient.Model;
+import com.mnm.api.global.ai.AiClient.ModelSettings;
+import com.mnm.api.global.ai.AiClient.ModelsResult;
+import com.mnm.api.global.ai.AiClient.Registry;
+import com.mnm.api.global.ai.AiException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -56,7 +63,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /**
- * 어드민 API (ADM-01~09, 11, 12)를 실제 보안·검증·응답 설정 그대로 확인한다.
+ * 어드민 API (ADM-01~12)를 실제 보안·검증·응답 설정 그대로 확인한다.
  * DB 없이 띄우고(nodb) 리포지토리·트랜잭션은 가짜로 바꾼다. 엔티티 변경은 메모리의 객체에 그대로 남는다.
  */
 @SpringBootTest
@@ -94,6 +101,8 @@ class AdminApiTest {
     AdminEtlRepository etlRepository;
     @MockitoBean
     PlatformTransactionManager transactionManager;
+    @MockitoBean
+    AiClient aiClient;
 
     private String admin;
     private ReceiverOrg hongseong;
@@ -521,6 +530,86 @@ class AdminApiTest {
         mvc.perform(post("/api/admin/etl/jobs/weather/run").header(HttpHeaders.AUTHORIZATION, admin))
                 .andExpect(status().isNotFound());
         verify(etlRepository).save(any());
+    }
+
+    // ---- ADM-10 모델 관리 ----
+
+    @Test
+    void 모델_목록은_AI_서버_값을_그대로_주고_AI_서버가_꺼져_있으면_MODEL_ADMIN_FAIL() throws Exception {
+        given(aiClient.models()).willReturn(new ModelsResult(new Registry("unavailable", "registry_unavailable"),
+                List.of(new Model("part_check", "part_check_siglip2", null, null, "2", List.of())),
+                new ModelSettings(true, true)));
+
+        mvc.perform(get("/api/admin/models").header(HttpHeaders.AUTHORIZATION, admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.registry.status").value("unavailable"))
+                .andExpect(jsonPath("$.data.models[0].applied_version").value("2"))
+                .andExpect(jsonPath("$.data.settings.part_fallback_vision").value(true));
+
+        given(aiClient.models()).willThrow(new AiException("MODEL-ADMIN-FAIL", "연결 실패"));
+        mvc.perform(get("/api/admin/models").header(HttpHeaders.AUTHORIZATION, admin))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("MODEL-ADMIN-FAIL"));
+    }
+
+    @Test
+    void 승격_되돌리기_대체_경로는_성공하면_감사_기록을_남긴다() throws Exception {
+        given(aiClient.promote("part_check", "1"))
+                .willReturn(new Model("part_check", "part_check_siglip2", "1", "2", "1", List.of()));
+        given(aiClient.rollback("part_check"))
+                .willReturn(new Model("part_check", "part_check_siglip2", "2", "1", "2", List.of()));
+        given(aiClient.updateSettings(false)).willReturn(new ModelSettings(false, true));
+
+        mvc.perform(post("/api/admin/models/part_check/promote").header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"version\":\"1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.serving_version").value("1"));
+        mvc.perform(post("/api/admin/models/part_check/rollback").header(HttpHeaders.AUTHORIZATION, admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.serving_version").value("2"));
+        mvc.perform(put("/api/admin/models/settings").header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"part_fallback_vision\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.part_fallback_vision").value(false));
+
+        assertThat(auditOf(0).getAction()).isEqualTo("promote");
+        assertThat(auditOf(0).getTargetType()).isEqualTo("model_part_check");
+        assertThat(auditOf(0).getTargetId()).isEqualTo(1L);
+        assertThat(auditOf(1).getAction()).isEqualTo("rollback");
+        assertThat(auditOf(1).getTargetId()).isEqualTo(2L);
+        assertThat(auditOf(2).getAction()).isEqualTo("disable");
+        assertThat(auditOf(2).getTargetType()).isEqualTo("part_fallback");
+    }
+
+    @Test
+    void 바꾸지_못하면_감사_기록_없이_이유별_코드_모르는_모델은_AI_서버를_부르지_않는다() throws Exception {
+        given(aiClient.promote("behavior", "3"))
+                .willThrow(new AiException("MODEL-ADMIN-FAIL", "HTTP 409", "not_switchable"));
+        given(aiClient.rollback("behavior"))
+                .willThrow(new AiException("MODEL-ADMIN-FAIL", "HTTP 503", "registry_unavailable"));
+
+        mvc.perform(post("/api/admin/models/behavior/promote").header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"version\":\"3\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONFLICT-409"))
+                .andExpect(jsonPath("$.message").value(startsWith("이 버전은")));
+        mvc.perform(post("/api/admin/models/behavior/rollback").header(HttpHeaders.AUTHORIZATION, admin))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("MODEL-ADMIN-FAIL"));
+        mvc.perform(post("/api/admin/models/weather/rollback").header(HttpHeaders.AUTHORIZATION, admin))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/admin/models/part_check/promote").header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"version\":\"1/../x\"}"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.code").value("VALID-422"));
+        mvc.perform(put("/api/admin/models/settings").header(HttpHeaders.AUTHORIZATION, admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isUnprocessableContent());
+
+        verify(aiClient, never()).rollback("weather");
+        verify(aiClient, never()).promote(eq("part_check"), any());
+        verify(aiClient, never()).updateSettings(org.mockito.ArgumentMatchers.anyBoolean());
+        verify(auditRepository, never()).save(any());
     }
 
     // ---- ADM-11 AI 지표·로그 ----

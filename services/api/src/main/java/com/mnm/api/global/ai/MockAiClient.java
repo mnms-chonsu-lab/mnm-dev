@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
  * - route: 단어 규칙으로 일지 분류·귀표 끝 4자리·신고서 항목을 뽑는다 (LLM 아님, 정확도 보장 없음).
  * - summary: 명세(REQ-AI-09)가 규칙만으로 만든다고 정한 형식을 그대로 만든다.
  * - guide: 늘 RAG-NONE. 부르는 쪽이 DB 에 게시된 문구로 진행한다.
+ * - 모델 관리: MLflow 가 연결되지 않은 AI 서버처럼 답한다 (예시 버전·지표를 만들지 않는다, mnm-dev#71).
  * AI_BASE_URL 이 없을 때(로컬·테스트) 쓴다 ({@link AiConfig}).
  */
 public class MockAiClient implements AiClient {
@@ -291,5 +292,28 @@ public class MockAiClient implements AiClient {
     @Override
     public GuideResult guide(String disease, String stage, String query) {
         throw new AiException("RAG-NONE", "가짜 AI 는 조항을 고르지 않음");
+    }
+
+    @Override
+    public ModelsResult models() {
+        return new ModelsResult(new Registry("unavailable", "not_configured"), List.of(
+                new Model("part_check", "part_check_siglip2", null, null, null, List.of()),
+                new Model("behavior", "behavior_yolo11s", null, null, null, List.of())),
+                new ModelSettings(false, false));
+    }
+
+    @Override
+    public Model promote(String feature, String version) {
+        throw new AiException("MODEL-ADMIN-FAIL", "가짜 AI 는 모델 저장소가 없음", "registry_unavailable");
+    }
+
+    @Override
+    public Model rollback(String feature) {
+        throw new AiException("MODEL-ADMIN-FAIL", "가짜 AI 는 모델 저장소가 없음", "registry_unavailable");
+    }
+
+    @Override
+    public ModelSettings updateSettings(boolean partFallbackVision) {
+        throw new AiException("MODEL-ADMIN-FAIL", "가짜 AI 는 모델 저장소가 없음", "registry_unavailable");
     }
 }

@@ -54,6 +54,7 @@ Java Spring Boot 백엔드. `mnm-data/migrations`가 정의한 스키마를 그�
 | `CATTLE-OTHER-FARM` | 409 | 다른 농장에 등록된 소 (농가 확인 후 다시 요청) |
 | `TRACE-API-FAIL` | 502 | 축산물이력제 조회 실패 (직접 입력으로 등록) |
 | `DELIVER-FAIL` | 500 | 수신함 전달 실패 |
+| `MODEL-ADMIN-FAIL` | 503 | 어드민 모델 관리: AI 서버·MLflow 에 닿지 않음, 바뀐 것 없음 (제안) |
 | `SRV-5XX` | 500 | 처리하지 못한 예외 (원인은 로그에만) |
 
 - `message`는 명세의 "농가 문구"입니다. 접수자 웹·어드민은 `code`를 보고 화면 문구를 따로 정합니다.
@@ -129,14 +130,15 @@ Java Spring Boot 백엔드. `mnm-data/migrations`가 정의한 스키마를 그�
 
 | 항목 | 내용 |
 | --- | --- |
-| 감사 기록 | 계정·기관·문구를 만들거나 바꾸면 `AdminSupport.audit()`으로 `audit_log`에 남깁니다(action: `create` · `update` · `publish` · `password_reset` · `retry`(다시 보내기) · `run`(지금 수집)) |
+| 감사 기록 | 계정·기관·문구를 만들거나 바꾸면 `AdminSupport.audit()`으로 `audit_log`에 남깁니다(action: `create` · `update` · `publish` · `password_reset` · `retry`(다시 보내기) · `run`(지금 수집) · `promote`·`rollback`(모델) · `enable`·`disable`(부위 확인 대체 경로)) |
 | 임시 비밀번호 | 접수자·운영자 계정 생성·초기화 때 서버가 만들어 응답에서 한 번만 보여줍니다. DB 에는 BCrypt 해시만 저장합니다 |
 | 문구 버전 | 게시된 문구를 고치면 새 버전(초안)을 만들고, 새 버전을 게시하면 같은 자리의 이전 게시 버전을 초안으로 내립니다. 이전 버전을 가리키는 컬럼이 없어 "같은 자리"를 분류·질병·단계·순서·부위·조항으로 찾습니다 |
 | 대시보드 | AI 상태는 `inference_log` 최근 1시간, 수집 상태는 `etl_job_run` 작업별 마지막 실행으로 봅니다. 날짜 경계는 한국 시간입니다 |
 | AI 오류율 | 계산식 ⑪: `inference_log.http_status` 503·504만 실패, 404·422는 호출 수에만 셉니다. `http_status`가 없는 옛 기록은 뺍니다. 대시보드·`ai-metrics` 같은 기준 |
 | 지금 수집 | `etl_job_run`에 `requested` 한 줄만 넣습니다. 실행은 mnm-data ETL 예약 작업(`etl/run_requested.py`, 5분마다)이 합니다. 같은 작업이 `requested`·`running`이면 `CONFLICT-409` |
 | 다시 보내기 | 전달은 저장과 같은 트랜잭션이라 지금은 `queued`·`failed`가 생기지 않습니다. 생기면 `delivered`로 바꿔 수신함에 넣습니다 |
-| 아직 없는 것 | `ADM-10` 모델 관리(AI 서버 MLflow 내부 API 명세 대기), A-S04 행 클릭 시 요약 열람 |
+| 모델 관리 | `ADM-10`은 AI 서버 `/ai/admin/*`(mnm-ai `schemas/model_admin.json`)를 부르기만 합니다. MLflow 읽기·쓰기·적용은 AI 서버가 합니다. 바꾸기는 다시 보내지 않고, 성공했을 때만 감사 기록을 남깁니다. `AI_BASE_URL`이 없으면 "MLflow 연결 안 됨"으로 답합니다 |
+| 아직 없는 것 | A-S04 행 클릭 시 요약 열람 |
 
 ## 새 API 추가 순서
 

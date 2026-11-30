@@ -1,5 +1,6 @@
 package com.mnm.api.global.ai;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -108,5 +109,48 @@ public interface AiClient {
     }
 
     record GuideCitation(String doc, String clause, LocalDate revisedAt) {
+    }
+
+    /*
+     * 모델 관리 (ADM-10). 형식은 mnm-ai schemas/model_admin.json. AI 서버가 MLflow 를 읽고 쓰고 바로 적용한다.
+     * 오류는 AiException(code = MODEL-ADMIN-FAIL, reason = not_found · not_switchable · no_previous ·
+     * not_available · bad_request · registry_unavailable · registry_error)
+     */
+
+    /** GET /ai/admin/models: 모델별 버전·지표·운영 버전, 대체 경로 상태 */
+    ModelsResult models();
+
+    /** POST /ai/admin/models/{feature}/serving: version 을 운영 버전으로 (직전 운영 버전은 되돌리기 대상으로 남음) */
+    Model promote(String feature, String version);
+
+    /** POST /ai/admin/models/{feature}/rollback: 직전 운영 버전으로 */
+    Model rollback(String feature);
+
+    /** PUT /ai/admin/settings: 부위 확인 대체 경로(OpenAI Vision) 켜기/끄기 */
+    ModelSettings updateSettings(boolean partFallbackVision);
+
+    /** registry.status = unavailable 이면 models 의 versions 가 비어 있고 바꾸기는 안 된다 */
+    record ModelsResult(Registry registry, List<Model> models, ModelSettings settings) {
+    }
+
+    /** status: ok | unavailable. reason: not_configured · registry_unavailable · registry_error */
+    record Registry(String status, String reason) {
+    }
+
+    /** feature: part_check | behavior. appliedVersion = AI 서버가 지금 실제로 쓰는 버전 (null = 코드 기본값) */
+    record Model(String feature, String name, String servingVersion, String previousVersion, String appliedVersion,
+            List<ModelVersion> versions) {
+    }
+
+    /**
+     * version: MLflow 버전 번호. modelVersion: inference_log.model_version 과 같은 이름. metrics 는 MLflow 지표 그대로.
+     * switchable = false 면 이미지 배포가 필요해 승격할 수 없다
+     */
+    record ModelVersion(String version, String modelVersion, String description, Instant createdAt,
+            Map<String, Double> metrics, String condition, Map<String, Object> config, boolean switchable) {
+    }
+
+    /** partFallbackAvailable = 켤 수 있는지 (AI 서버에 OpenAI 키 있음) */
+    record ModelSettings(boolean partFallbackVision, boolean partFallbackAvailable) {
     }
 }
